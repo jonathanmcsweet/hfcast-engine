@@ -987,7 +987,7 @@ pub fn run_luf(itshfbc: &Path, inp: &RunInputs) -> Result<Vec<MufHourOut>, Strin
             nang,
             long,
         };
-        let (xluf, _frea) = luffy_luf(&mut lp, &ctx, &mut hour, &noise_for, deck.lufp, inp.model);
+        let (xluf, _frea) = luffy_luf(&mut lp, &ctx, &mut hour, &noise_for, deck.lufp, inp.model)?;
         out.push(MufHourOut {
             gmt,
             lmt: times.lmt_tx,
@@ -1250,7 +1250,7 @@ pub fn run_listing(itshfbc: &Path, inp: &RunInputs) -> Result<Prediction, String
             &mut iono,
             None,
             None,
-        ));
+        )?);
     }
     Ok(Prediction { hours, path })
 }
@@ -1275,7 +1275,7 @@ fn hour_body(
     iono: &mut IonoCarry,
     ab: Option<&[R; 318]>,
     lattice: Option<&mut LatticeRead>,
-) -> HourPrediction {
+) -> Result<HourPrediction, String> {
     let (set, geo, ants, deck, psc) = (s.set, &s.geo, &s.ants, s.deck, s.psc);
     {
         let gmt = jt as R;
@@ -1435,7 +1435,7 @@ fn hour_body(
             // run threw the whole vector away after paying about 78 KB
             // and forty heap allocations an hour pass to fill it.
             let trace = s.method == 25;
-            freqs = luffy_freq_loop(lp, &ctx, &mut hour_m, &noise_for, &frel, &mut saves, trace);
+            freqs = luffy_freq_loop(lp, &ctx, &mut hour_m, &noise_for, &frel, &mut saves, trace)?;
         }
         if plans.len() == 2 {
             let sd = sd_last.as_ref().expect("two passes ran");
@@ -1481,7 +1481,7 @@ fn hour_body(
         }
         iono.write_back(&state, &fs, &hs);
         *fsecv_carry = state.fsecv;
-        HourPrediction {
+        Ok(HourPrediction {
             gmt,
             lmt: times.lmt_tx,
             allmuf: hour.allmuf,
@@ -1498,7 +1498,7 @@ fn hour_body(
             long_model: last_long,
             par,
             allmodes,
-        }
+        })
     }
 }
 
@@ -1892,7 +1892,7 @@ pub fn run_area(itshfbc: &Path, area: &AreaInputs) -> Result<Vec<AreaPoint>, Str
         for ix in 1..=area.grid.nx {
             let (glat, glon, inp, s) = prep.at(itshfbc, area, ix, iy)?;
             let mut iono = IonoCarry::new(&inp, s.geo.points.len());
-            let h = hour_body(&s, area.hour, &mut lp, &mut fsecv, &mut iono, None, None);
+            let h = hour_body(&s, area.hour, &mut lp, &mut fsecv, &mut iono, None, None)?;
             out.push(area_point(&area.grid, ix, iy, glat, glon, &h, prep.nf));
         }
     }
@@ -2018,7 +2018,7 @@ fn median_row(
                     &mut iono,
                     Some(&ab[jt as usize - 1]),
                     None,
-                );
+                )?;
                 for (band, son) in h.son.iter().take(prep.nf).enumerate() {
                     day[band].push(freq_answer(son).snr_db);
                 }
@@ -2053,7 +2053,7 @@ pub(crate) fn area_point_fresh(
     let mut lp = ModeLoopState::default();
     let mut fsecv = [0.0 as R; 3];
     let mut iono = IonoCarry::new(&inp, s.geo.points.len());
-    let h = hour_body(&s, area.hour, &mut lp, &mut fsecv, &mut iono, ab, lattice);
+    let h = hour_body(&s, area.hour, &mut lp, &mut fsecv, &mut iono, ab, lattice)?;
     Ok((
         glat,
         glon,

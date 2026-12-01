@@ -175,6 +175,8 @@ pub struct Ionosphere {
     pub sporadic_e: Vec<EsVar>,
     /// A fixed electron-density profile: the `EDP` card. The engine
     /// then leaves the profile alone instead of building one.
+    /// A systems or LUF prediction returns an error if a ray from the
+    /// profile cannot be assigned to an ionospheric layer.
     pub profile: Option<Edp>,
 }
 

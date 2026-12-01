@@ -1056,7 +1056,7 @@ fn regmod(
     noise: &NoiseResult,
     freq: R,
     fsdead: R,
-) {
+) -> Result<(), String> {
     let k = ctx.jmode;
     let l = [1usize, 3, 5][k]; // LX(K)
     let ac = 677.2 * ctx.sig.acav;
@@ -1158,7 +1158,11 @@ fn regmod(
         let sphet = RZ * cdel / (RZ + modes.htmod[im]);
         let cphet = (1.0 - sphet * sphet).max(0.000001).sqrt();
         // The 1995 change: MUFday from the specific hop MUF.
-        let lay = muf.layers[ismod - 1];
+        let lay = ismod
+            .checked_sub(1)
+            .and_then(|index| muf.layers.get(index))
+            .copied()
+            .ok_or_else(|| format!("cannot classify ray at {freq} MHz: invalid layer {ismod}"))?;
         let psi2 = ctx.gcd / 2.0 / hop;
         let cpsi = ctx.numerics.cos_modes(psi2);
         let spsi = psi2.sin();
@@ -1207,6 +1211,7 @@ fn regmod(
         zon.hp[im] = modes.hpmod[im];
         zon.hn[im] = ihop as R;
     }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------
@@ -1233,7 +1238,7 @@ fn inmuf(
     freq: R,
     ihop: i32,
     fsdead: R,
-) {
+) -> Result<(), String> {
     let _perf = crate::perf::Step::new(crate::perf::INMUF);
     const EPS: R = 0.4001;
     let k = ctx.jmode;
@@ -1247,7 +1252,11 @@ fn inmuf(
             continue;
         }
         let itp = modes.itmod[im] as usize;
-        inm[itp - 1] = 1;
+        let present = itp
+            .checked_sub(1)
+            .and_then(|index| inm.get_mut(index))
+            .ok_or_else(|| format!("cannot classify ray at {freq} MHz: invalid layer {itp}"))?;
+        *present = 1;
         modes.delmod[inum] = modes.delmod[im];
         modes.hpmod[inum] = modes.hpmod[im];
         modes.htmod[inum] = modes.htmod[im];
@@ -1352,6 +1361,11 @@ fn inmuf(
     if !done {
         // Zero-distance mode straight from the ionogram (label 250).
         let slot = inum;
+        if slot >= modes.hpmod.len() {
+            return Err(format!(
+                "cannot classify ray at {freq} MHz: no free mode slot"
+            ));
+        }
         // inum counts the slot even when the interpolation below fails,
         // exactly like the source.
         #[allow(unused_assignments)]
@@ -1409,19 +1423,24 @@ fn inmuf(
         }
         if filled {
             // Classify by the true height against the layer maxima.
-            for ily in 0..3 {
+            let layer = (0..3).find(|&ily| {
                 if ily == 1 && ctx.state.fi[k][1] <= 0.0 {
-                    continue;
+                    return false;
                 }
-                if modes.htmod[slot] <= ctx.state.hi[k][ily] {
-                    modes.itmod[slot] = ily as i32 + 1;
-                    inm[ily] = 1;
-                    break;
-                }
+                modes.htmod[slot] <= ctx.state.hi[k][ily]
+            });
+            if let Some(ily) = layer {
+                modes.itmod[slot] = ily as i32 + 1;
+                inm[ily] = 1;
+            } else if modes.hpmod[slot] > 0.0 {
+                return Err(format!(
+                    "cannot classify ray at {freq} MHz: height {} km exceeds the layer heights",
+                    modes.htmod[slot]
+                ));
             }
         }
     }
-    regmod(zon, modes, *ghop, ctx, muf, noise, freq, fsdead);
+    let result = regmod(zon, modes, *ghop, ctx, muf, noise, freq, fsdead);
     if ireset {
         for il in 0..3 {
             muf.layers[il].sigl = osave[il].0;
@@ -1431,6 +1450,7 @@ fn inmuf(
             muf.layers[il].ymuf = osave[il].4;
         }
     }
+    result
 }
 
 // ---------------------------------------------------------------------
@@ -2580,6 +2600,7 @@ fn nint_khz(freq: R) -> i32 {
 /// Returns per-slot intermediates when `collect` asks for them, and an
 /// vector of empty slots when it does not: they cost about 6.5 KB a slot
 /// and only card method 25 and `porttest` read them. See [`FreqTrace`].
+/// Returns an error when a ray cannot be assigned to a layer.
 pub fn luffy_freq_loop(
     lp: &mut ModeLoopState,
     ctx: &PassCtx,
@@ -2588,7 +2609,7 @@ pub fn luffy_freq_loop(
     frel: &[R; 12],
     saves: &mut HourSaves,
     collect: bool,
-) -> Vec<Option<FreqDebug>> {
+) -> Result<Vec<Option<FreqDebug>>, String> {
     let _perf = crate::perf::Step::new(crate::perf::LUFFY);
     let idx = usize::from(ctx.long);
     let mut ihmin = muf.layers[0].nhopmf;
@@ -2675,7 +2696,7 @@ pub fn luffy_freq_loop(
                     freq,
                     ihop,
                     fsdead,
-                );
+                )?;
                 lp.all.accumulate(&lp.zon, 1, 6);
                 dbg.record(|d| d.zons.push((ihop, lp.zon.clone())));
             }
@@ -2778,7 +2799,7 @@ pub fn luffy_freq_loop(
         }
         out.push(dbg.finish());
     }
-    out
+    Ok(out)
 }
 
 /// `FRQCOM`: the 2-40 MHz frequency complement the LUF search sweeps.
@@ -2884,6 +2905,7 @@ pub fn frqcom(muf: &MufHour, ifreq: i32) -> [R; 13] {
 /// at the first that meets the required reliability, interpolating the
 /// LUF between it and the one before. Returns the LUF (negative when
 /// no frequency qualified) and the complement with slot 13 filled.
+/// Returns an error when a ray cannot be assigned to a layer.
 ///
 /// Differences from the systems passes, as the source has them: a
 /// short-path frequency whose reflectrix has no reachable distance is
@@ -2896,7 +2918,7 @@ pub fn luffy_luf(
     noise_for: &dyn Fn(R) -> NoiseResult,
     lufp: i32,
     model: Model,
-) -> (R, [R; 13]) {
+) -> Result<(R, [R; 13]), String> {
     let mut frea = frqcom(muf, 0);
     let pluf = 0.01 * lufp as R;
     let mut ihmin = muf.layers[0].nhopmf;
@@ -2980,7 +3002,7 @@ pub fn luffy_luf(
                     freq,
                     ihop,
                     fsdead,
-                );
+                )?;
                 lp.all.accumulate(&lp.zon, 1, 6);
             }
             esmod(&mut lp.zon, ctx, muf, &noise, freq, fsdead);
@@ -3016,7 +3038,7 @@ pub fn luffy_luf(
                 flow + (fhigh - flow) * (pluf - rlow) / (rhigh - rlow)
             };
             frea[12] = xluf;
-            return (xluf, frea);
+            return Ok((xluf, frea));
         }
     }
     // No LUF found: take the highest reliability. The reference never
@@ -3035,7 +3057,7 @@ pub fn luffy_luf(
     }
     let xluf = -frea[ig];
     frea[12] = frea[ig];
-    (xluf, frea)
+    Ok((xluf, frea))
 }
 
 /// One frequency's final values after the smoothing blend.
