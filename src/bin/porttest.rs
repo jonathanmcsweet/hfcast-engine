@@ -1514,7 +1514,7 @@ fn main() -> ExitCode {
                 };
                 // Traced: comparing what the loop records against the
                 // reference is the whole of what this binary does.
-                let dbgs = luffy_freq_loop(
+                let dbgs = match luffy_freq_loop(
                     &mut lp,
                     &ctx,
                     &mut hour_m,
@@ -1522,7 +1522,13 @@ fn main() -> ExitCode {
                     &frel,
                     &mut saves,
                     true,
-                );
+                ) {
+                    Ok(dbgs) => dbgs,
+                    Err(error) => {
+                        eprintln!("{}: {error}", case.id);
+                        return ExitCode::FAILURE;
+                    }
+                };
                 let expected_pass = if plan.long { 2 } else { 1 };
                 for dbg in dbgs.into_iter().flatten() {
                     compare_freq_debug(CompareFreq {
